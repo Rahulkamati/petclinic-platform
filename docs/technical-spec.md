@@ -189,7 +189,12 @@ Four security groups per environment. Security groups are the **primary access c
 | Parameter | Dev | Prod |
 |-----------|-----|------|
 | Cluster Name | `petclinic-dev` | `petclinic-prod` |
-| Kubernetes Version | `1.29` | `1.29` |
+| Kubernetes Version | `1.36` | `1.36` |
+| Upgrade Policy | `STANDARD` (never extended support) | `STANDARD` (never extended support) |
+| Public Endpoint CIDRs | operator IP `/32` via git-ignored `terraform.tfvars` | operator IP `/32` via git-ignored `terraform.tfvars` |
+| Private Endpoint | Enabled (nodes reach the API in-VPC) | Enabled |
+| Secrets Encryption | KMS CMK `alias/petclinic-dev-eks` (rotation on) | KMS CMK `alias/petclinic-prod-eks` |
+| Control Plane Log Retention | 7 days (KMS-encrypted) | 30 days (KMS-encrypted) |
 | API Server Endpoint | Public | Public |
 | Authentication Mode | `API_AND_CONFIG_MAP` | `API_AND_CONFIG_MAP` |
 | Cluster Logging | `api`, `audit`, `authenticator` | `api`, `audit`, `authenticator` |
@@ -217,7 +222,12 @@ Created from EKS cluster identity issuer URL. Required for IRSA (IAM Roles for S
 | Max Size | 4 | 4 |
 | Desired Size | 2 | 2 |
 | Disk Size | 20 GB | 20 GB |
-| AMI Type | `AL2_ARM_64` | `AL2_ARM_64` |
+| AMI Type | `AL2023_ARM_64_STANDARD` | `AL2023_ARM_64_STANDARD` |
+| Launch Template | `petclinic-dev-eks-node-lt`: node SG, gp3 encrypted root, IMDSv2 | `petclinic-prod-eks-node-lt` |
+
+> **Version note (2026-12-01):** the original spec pinned Kubernetes `1.29` and `AL2_ARM_64`. EKS no longer offers 1.29 (the oldest available, 1.32, is in extended support at $0.60/h vs $0.10/h), and AL2 AMIs are not published for 1.33+. E-3 uses `1.36` (standard support until 2027-08-02) with AL2023. Upgrade procedure: [`docs/runbook.md`](./runbook.md#procedure-upgrade-kubernetes).
+>
+> **Security group note:** managed node groups don't attach custom SGs by themselves, so the node SG (`eks_node_sg_id`) is set through the launch template's `vpc_security_group_ids`, and the cluster SG (`eks_cluster_sg_id`) through `vpc_config.security_group_ids`. That makes the RDS 3306 and ALB→node rules match.
 
 > **Cost note:** t4g.small instances (2 vCPU, 2 GiB) are eligible for the AWS Graviton free trial (750 hrs/month until Dec 2026). Both dev and prod use identical sizing — this is a cost optimization for a learning project. In production, you would use larger instances (e.g., m7g.xlarge). Students should understand this trade-off.
 
@@ -238,7 +248,16 @@ Created from EKS cluster identity issuer URL. Required for IRSA (IAM Roles for S
 | `vpc-cni` | Pod networking | No |
 | `aws-ebs-csi-driver` | EBS PersistentVolumes (Prometheus, Grafana) | Yes (`AmazonEBSCSIDriverPolicy`) |
 
-Add-on versions pinned (not `latest`). Resolve conflicts strategy: `OVERWRITE` for initial setup.
+Add-on versions pinned (not `latest`). Resolve conflicts strategy: `OVERWRITE` for initial setup. `bootstrap_self_managed_addons = false`; `vpc-cni` and `kube-proxy` are installed before the node group, `coredns` and `aws-ebs-csi-driver` after it.
+
+| Add-on | Pinned version (K8s 1.36) |
+|--------|---------------------------|
+| `vpc-cni` | `v1.22.4-eksbuild.14` |
+| `kube-proxy` | `v1.36.0-eksbuild.65` |
+| `coredns` | `v1.14.7-eksbuild.35` |
+| `aws-ebs-csi-driver` | `v1.68.1-eksbuild.1` |
+
+Upgrade procedure: [`docs/runbook.md`](./runbook.md#procedure-upgrade-an-eks-add-on).
 
 ---
 
@@ -486,8 +505,11 @@ spec:
 |-----------|-------|
 | Installation | Helm chart (`aws-load-balancer-controller` from `eks.amazonaws.com/charts`) |
 | Namespace | `kube-system` |
-| Auth | IRSA (see [IRSA Roles](#irsa-roles)) |
+| Auth | IRSA role `petclinic-{env}-lb-controller-role` (see [IRSA Roles](#irsa-roles)), never the node role |
 | IngressClass | `alb` |
+| Region / VPC | Set explicitly: `--aws-region=ap-southeast-2`, `--aws-vpc-id=<vpc id>` (Helm values `region`, `vpcId`) |
+
+> **IMDS note (E-3):** node launch templates use IMDSv2 with `http_put_response_hop_limit = 1`, so pods can't reach instance metadata. The controller can't auto-discover the region or VPC, and it can't fall back to the node role. Pass `region` and `vpcId` explicitly, and give it its own IRSA role.
 
 ### Ingress Resource Annotations
 
@@ -1013,7 +1035,7 @@ This is a learning project. Instance choices maximize AWS free tier eligibility.
 | Resource | Dev (~) | Prod (~) | Free Tier |
 |----------|---------|----------|-----------|
 | EKS Control Plane | $73 | $73 | None — unavoidable cost |
-| EC2 Nodes (2x t4g.small) | $0 | $0 | Graviton free trial (750 hrs/mo until Dec 2026) |
+| EC2 Nodes (2x t4g.small) | $0 → ~$31 | $0 → ~$31 | Graviton free trial (750 hrs/mo, ends 31 Dec 2026; then $0.0212/h each in ap-southeast-2) |
 | RDS MySQL (db.t4g.micro) | $0 | $0 | RDS free tier (750 hrs/mo, 12 months) |
 | ALB | $0 | $0 | Free tier (750 hrs/mo, 12 months) |
 | S3 + DynamoDB (state) | $1 | $1 | Mostly free tier |
@@ -1126,16 +1148,24 @@ No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
 |---------------|------|-------------|---------|
 | `project` | string | Project name | `"petclinic"` |
 | `environment` | string | Environment | — |
-| `cluster_version` | string | Kubernetes version | `"1.29"` |
+| `cluster_version` | string | Kubernetes version | `"1.36"` |
 | `subnet_ids` | list(string) | Subnet IDs for cluster | — |
 | `cluster_sg_id` | string | Cluster security group ID | — |
 | `node_sg_id` | string | Node security group ID | — |
 | `node_instance_types` | list(string) | Instance types for nodes | `["t4g.small"]` |
-| `node_ami_type` | string | AMI type for nodes | `"AL2_ARM_64"` |
+| `node_ami_type` | string | AMI type for nodes | `"AL2023_ARM_64_STANDARD"` |
 | `node_min_size` | number | Min node count | `2` |
 | `node_max_size` | number | Max node count | `4` |
 | `node_desired_size` | number | Desired node count | `2` |
 | `node_disk_size` | number | Disk size in GB | `20` |
+| `node_capacity_type` | string | `ON_DEMAND` or `SPOT` | `"ON_DEMAND"` |
+| `node_labels` | map(string) | Extra node labels | `{}` |
+| `node_taints` | list(object) | Node taints | `[]` |
+| `endpoint_public_access_cidrs` | list(string) | Public API allow-list | `["0.0.0.0/0"]` (envs set `/32` in tfvars) |
+| `cluster_log_types` | list(string) | Control plane log types | `["api","audit","authenticator"]` |
+| `cluster_log_retention_days` | number | Log retention | `7` |
+| `cluster_admin_principal_arns` | list(string) | Principals given cluster-admin access entries | `[]` |
+| `addon_versions` | object | Pinned add-on versions | see EKS Managed Add-ons |
 | `tags` | map(string) | Additional tags | `{}` |
 
 | Output | Type | Description |
@@ -1147,6 +1177,13 @@ No NAT Gateway cost ($0 saved vs ~$35-65/mo with NAT).
 | `oidc_provider_url` | string | OIDC provider URL |
 | `node_group_name` | string | Managed node group name |
 | `node_role_arn` | string | Node IAM role ARN |
+| `cluster_arn` | string | EKS cluster ARN |
+| `cluster_version` | string | Control plane version |
+| `cluster_primary_security_group_id` | string | EKS-created cluster SG |
+| `node_launch_template_id` | string | Node launch template ID |
+| `ebs_csi_role_arn` | string | EBS CSI IRSA role ARN |
+| `kms_key_arn` | string | Secrets/log encryption key ARN |
+| `kubeconfig_command` | string | `aws eks update-kubeconfig` command |
 
 ### Module: `ecr`
 

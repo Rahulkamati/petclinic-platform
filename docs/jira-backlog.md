@@ -950,8 +950,8 @@ Install the AWS Load Balancer Controller on EKS using Helm (`aws-load-balancer-c
 
 **Acceptance Criteria:**
 - [ ] IAM policy for the LB controller created
-- [ ] IAM role for service account (IRSA) created using OIDC provider
-- [ ] Helm chart values file or install command generated for the LB controller
+- [ ] IAM role for service account (IRSA) created using OIDC provider (`petclinic-{env}-lb-controller-role`; pods can't use the node role because the IMDS hop limit is 1, set in E-3)
+- [ ] Helm chart values file or install command generated for the LB controller, setting `--aws-region=ap-southeast-2` and `--aws-vpc-id` explicitly (`region` and `vpcId` values), because IMDS discovery is blocked by the hop limit of 1
 - [ ] AWS Load Balancer Controller deployed to kube-system namespace via `helm install`
 - [ ] Controller pods running and healthy
 - [ ] IngressClass resource created for `alb`

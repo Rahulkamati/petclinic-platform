@@ -19,3 +19,9 @@ variable "project" {
   type        = string
   default     = "petclinic"
 }
+
+variable "eks_public_access_cidrs" {
+  description = "CIDRs allowed to reach the public EKS API endpoint. Set your own IP/32 in terraform.tfvars (git-ignored); see docs/runbook.md (EKS access)."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
