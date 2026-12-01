@@ -2,3 +2,6 @@
 aws_region  = "ap-southeast-2"
 environment = "dev"
 project     = "petclinic"
+
+# EKS public API endpoint allow-list — see docs/runbook.md, "Update the EKS API allow-list".
+eks_public_access_cidrs = ["203.0.113.10/32"] # replace with: curl.exe -4 ifconfig.me

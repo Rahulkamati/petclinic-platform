@@ -28,5 +28,42 @@ module "vpc" {
   availability_zones  = local.availability_zones
 }
 
-# Remaining module calls (eks, ecr, rds, dns, secrets, observability, karpenter)
-# are added by their respective epics (E-3 onwards).
+# -----------------------------------------------------------------------------
+# E-3 EKS Cluster (PETPLAT-17, PETPLAT-84)
+# -----------------------------------------------------------------------------
+
+data "aws_caller_identity" "current" {}
+
+# Resolves an assumed-role/SSO session ARN back to its IAM role ARN (EKS access
+# entries reject sts:assumed-role ARNs); returns the user ARN unchanged for IAM users.
+data "aws_iam_session_context" "current" {
+  arn = data.aws_caller_identity.current.arn
+}
+
+module "eks" {
+  source = "../../modules/eks"
+
+  project     = var.project
+  environment = var.environment
+
+  subnet_ids    = module.vpc.public_subnet_ids
+  cluster_sg_id = module.vpc.eks_cluster_sg_id
+  node_sg_id    = module.vpc.eks_node_sg_id # attached via launch template (E-2 gate)
+
+  endpoint_public_access_cidrs = var.eks_public_access_cidrs
+  cluster_log_retention_days   = 30
+
+  # Whoever runs Terraform gets cluster-admin (PETPLAT-14). Add more principals
+  # here; see docs/runbook.md (EKS access).
+  cluster_admin_principal_arns = [data.aws_iam_session_context.current.issuer_arn]
+
+  # Spec sizing: 2x t4g.small ARM, min 2 / max 4 / desired 2, 20 GiB gp3.
+  node_instance_types = ["t4g.small"]
+  node_min_size       = 2
+  node_max_size       = 4
+  node_desired_size   = 2
+  node_disk_size      = 20
+}
+
+# Remaining module calls (ecr, rds, dns, secrets, observability, karpenter)
+# are added by their respective epics (E-4 onwards).
