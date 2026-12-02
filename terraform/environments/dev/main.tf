@@ -42,6 +42,7 @@ data "aws_iam_session_context" "current" {
 
 module "eks" {
   source = "../../modules/eks"
+  count  = var.eks_enabled ? 1 : 0
 
   project     = var.project
   environment = var.environment
@@ -65,5 +66,36 @@ module "eks" {
   node_disk_size      = 20
 }
 
-# Remaining module calls (ecr, rds, dns, secrets, observability, karpenter)
-# are added by their respective epics (E-4 onwards).
+# module.eks gained count (eks_enabled); keep any existing state at the new address.
+moved {
+  from = module.eks
+  to   = module.eks[0]
+}
+
+# -----------------------------------------------------------------------------
+# E-4 Container Registry (PETPLAT-20)
+# -----------------------------------------------------------------------------
+
+module "ecr" {
+  source = "../../modules/ecr"
+
+  project     = var.project
+  environment = var.environment
+
+  service_names = [
+    "config-server",
+    "discovery-server",
+    "api-gateway",
+    "customers-service",
+    "visits-service",
+    "vets-service",
+    "genai-service",
+    "admin-server",
+  ]
+
+  image_tag_mutability = "MUTABLE" # re-push same tag during development
+  force_delete         = true      # dev repos can be removed even with images
+}
+
+# Remaining module calls (rds, dns, secrets, observability, karpenter)
+# are added by their respective epics (E-5 onwards).

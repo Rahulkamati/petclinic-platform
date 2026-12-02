@@ -1,8 +1,8 @@
 # Runbook — Petclinic Platform
 
-**Last Updated:** 2026-12-01
+**Last Updated:** 2026-12-02
 
-**Purpose:** Day-to-day operating procedures for the petclinic platform: cluster access, the EKS API allow-list, and add-on and Kubernetes upgrades. The examples use `{env}` = `dev` | `prod` and region `ap-southeast-2`.
+**Purpose:** Day-to-day operating procedures for the petclinic platform: the dev EKS session lifecycle, cluster access, the EKS API allow-list, add-on and Kubernetes upgrades, and ECR image handling. The examples use `{env}` = `dev` | `prod` and region `ap-southeast-2`.
 
 ## Table of Contents
 
@@ -14,6 +14,13 @@
 6. [Procedure: Upgrade an EKS add-on](#procedure-upgrade-an-eks-add-on)
 7. [Procedure: Upgrade Kubernetes](#procedure-upgrade-kubernetes)
 8. [Procedure: Recover from an EKS auto-upgrade](#procedure-recover-from-an-eks-auto-upgrade)
+9. [Dev EKS Session Lifecycle](#dev-eks-session-lifecycle)
+10. [Procedure: Start the dev EKS cluster](#procedure-start-the-dev-eks-cluster)
+11. [Procedure: Stop the dev EKS cluster](#procedure-stop-the-dev-eks-cluster)
+12. [ECR Container Registry](#ecr-container-registry)
+13. [Procedure: Log Docker in to ECR](#procedure-log-docker-in-to-ecr)
+14. [Procedure: Build and push an image manually](#procedure-build-and-push-an-image-manually)
+15. [Procedure: Check ECR lifecycle policy and scan results](#procedure-check-ecr-lifecycle-policy-and-scan-results)
 
 ---
 
@@ -69,7 +76,7 @@ PETPLAT-14 · `terraform/modules/eks/main.tf`
    eks_public_access_cidrs = ["<new-ip>/32"]
    ```
    You can list several entries, for example home and office: `["198.51.100.7/32", "203.0.113.10/32"]`.
-4. Run a plan. Expect `1 to change` on `module.eks.aws_eks_cluster.main` (`public_access_cidrs`) and nothing else.
+4. Run a plan. Expect `1 to change` on `module.eks[0].aws_eks_cluster.main` (`public_access_cidrs`) and nothing else.
    ```bash
    terraform -chdir=terraform/environments/{env} plan -out plan.out
    ```
@@ -144,7 +151,7 @@ PETPLAT-84 · `terraform/modules/eks/addons.tf`, versions in `addon_versions` (`
    ```
 2. Read the add-on's release notes. vpc-cni and aws-ebs-csi-driver publish theirs on GitHub. vpc-cni can only move **one minor version at a time**.
 3. Bump the version in one of two places. To change both environments, edit the `addon_versions` default in `terraform/modules/eks/variables.tf`. To change one environment, pass `addon_versions = { ... }` in its `module "eks"` block.
-4. Run a plan. Expect `1 to change` on `module.eks.aws_eks_addon.<name>`. Change **one add-on at a time**, dev first.
+4. Run a plan. Expect `1 to change` on `module.eks[0].aws_eks_addon.<name>`. Change **one add-on at a time**, dev first.
    ```bash
    terraform -chdir=terraform/environments/dev plan -out plan.out
    ```
@@ -189,7 +196,7 @@ PETPLAT-84 · `terraform/modules/eks/addons.tf`, versions in `addon_versions` (`
 
 ### Procedure: Recover from an EKS auto-upgrade
 
-**When:** `terraform plan` wants to change `version` on `module.eks.aws_eks_cluster.main` to an **older** value, because EKS auto-upgraded the cluster when standard support ended
+**When:** `terraform plan` wants to change `version` on `module.eks[0].aws_eks_cluster.main` to an **older** value, because EKS auto-upgraded the cluster when standard support ended
 **Who:** The Terraform operator
 **Time:** 10 minutes
 
@@ -204,3 +211,179 @@ PETPLAT-84 · `terraform/modules/eks/addons.tf`, versions in `addon_versions` (`
 
 **Rollback:**
 - Not applicable. This procedure only brings the code back in line with the cluster.
+
+---
+
+## Dev EKS Session Lifecycle
+
+E-4 · `terraform/environments/dev/main.tf` (`eks_enabled`)
+
+- `module.eks` has `count = var.eks_enabled ? 1 : 0`. Dev defaults to `eks_enabled = false`; prod defaults to `true`.
+- The dev cluster costs about $3.95/day, so it is created at the start of a working session and removed at the end. The VPC and ECR stay applied (ECR costs well under $0.03/day).
+- Turning the cluster on or off is a normal `plan`/`apply`. A plain `terraform plan` in dev never wants to recreate the cluster, and no `-target` is needed.
+- **Turning it off destroys 22 resources and is NOT caught by `block-destroy.sh`** (that hook only matches `terraform destroy` / `apply -destroy`). Always review the plan and get approval first.
+
+---
+
+### Procedure: Start the dev EKS cluster
+
+**When:** Start of a session that needs Kubernetes (ECR work does not)
+**Who:** The Terraform operator
+**Time:** 15–20 minutes
+
+**Steps:**
+1. Check your public IP and update `eks_public_access_cidrs` in `terraform/environments/dev/terraform.tfvars` if it changed (see [Update the EKS API allow-list](#procedure-update-the-eks-api-allow-list-your-ip-changed)).
+2. Set the toggle in the same git-ignored file:
+   ```hcl
+   eks_enabled = true
+   ```
+3. Plan. Expect **22 to add**, all under `module.eks[0]`, and nothing else:
+   ```bash
+   terraform -chdir=terraform/environments/dev plan -out plan.out
+   ```
+4. Apply, then delete the plan file:
+   ```bash
+   terraform -chdir=terraform/environments/dev apply plan.out
+   ```
+5. Configure kubectl:
+   ```bash
+   aws eks update-kubeconfig --name petclinic-dev --region ap-southeast-2
+   ```
+
+**Verify:**
+- `kubectl get nodes` lists 2 `Ready` nodes.
+
+**Rollback:**
+- Follow [Stop the dev EKS cluster](#procedure-stop-the-dev-eks-cluster).
+
+---
+
+### Procedure: Stop the dev EKS cluster
+
+**When:** End of a session in which the cluster was started
+**Who:** The Terraform operator, **with explicit approval**
+**Time:** 10–15 minutes
+
+**Steps:**
+1. Set `eks_enabled = false` in `terraform/environments/dev/terraform.tfvars` (or remove the line; the default is `false`).
+2. Plan. Expect **22 to destroy**, all under `module.eks[0]`, **0 to add, 0 to change**, and nothing under `module.vpc` or `module.ecr`:
+   ```bash
+   terraform -chdir=terraform/environments/dev plan -out stop-eks.tfplan
+   ```
+3. Get approval for that plan, then apply it and delete the plan file:
+   ```bash
+   terraform -chdir=terraform/environments/dev apply stop-eks.tfplan
+   ```
+
+**Verify:**
+- `aws eks list-clusters --region ap-southeast-2` returns an empty list.
+- `terraform -chdir=terraform/environments/dev plan` reports `No changes`.
+
+**Rollback:**
+- Follow [Start the dev EKS cluster](#procedure-start-the-dev-eks-cluster).
+
+---
+
+## ECR Container Registry
+
+PETPLAT-18–21, PETPLAT-85 · `terraform/modules/ecr/`
+
+| Setting | Dev | Prod |
+|---|---|---|
+| Repositories | `petclinic-dev/{service}` ×8 | `petclinic-prod/{service}` ×8 (plan-only) |
+| Tag mutability | `MUTABLE` | `IMMUTABLE` |
+| `force_delete` | `true` (a repo can be deleted with images in it) | `false` |
+| Scan on push | Basic, enabled | Basic, enabled |
+| Encryption | AES256 | AES256 |
+| Lifecycle | Rule 1: expire untagged images 7 days after push · Rule 2: keep the last 10 images | same |
+
+- Registry host: `terraform -chdir=terraform/environments/{env} output -raw ecr_registry` (`<account-id>.dkr.ecr.ap-southeast-2.amazonaws.com`).
+- Tags are the 7-character commit SHA of the app repo. Never `latest`.
+- **Who pushes what:** `config-server` (and `discovery-server`, if done) were pushed manually in PETPLAT-85 to prove the process. The other images are built and pushed by CI in E-10 (PETPLAT-49, bootstrap run).
+- Manual pushes over a slow home uplink take a long time: every repository stores its own copy of the ~200 MB `eclipse-temurin:17` base layers.
+
+---
+
+### Procedure: Log Docker in to ECR
+
+**When:** Before any manual `docker push` or `docker pull`. The token lasts 12 hours.
+**Who:** A principal with `ecr:GetAuthorizationToken`
+**Time:** 1 minute
+
+**Steps:**
+1. Run the login script (options: `--region <region>`, default `ap-southeast-2`; `--profile <aws-profile>`):
+   ```bash
+   scripts/ecr-login.sh
+   ```
+
+**Verify:**
+- Output ends with `Login Succeeded` and `Logged in to <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com`.
+
+**Rollback:**
+- `docker logout <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com`
+
+---
+
+### Procedure: Build and push an image manually
+
+**When:** First image for a service, or CI (E-10) is unavailable
+**Who:** Operator with Docker Desktop and push rights on `petclinic-{env}/*`
+**Time:** About 5–10 minutes to build each image (arm64 under QEMU); the push time depends on upload speed
+
+`scripts/build-push-image.sh` needs only Docker. It builds the JAR in a `maven:3.9-eclipse-temurin-17` container with the app repo mounted **read-only**, builds the app's `docker/Dockerfile` for `linux/arm64`, checks the result really is `linux/arm64`, and pushes with up to 3 attempts. Run **one service at a time**; a machine with 8 GB RAM cannot build several in parallel.
+
+**Steps:**
+1. Clone the app repo next to this one (`../spring-petclinic-microservices`) and check out the commit to build.
+2. Log in: `scripts/ecr-login.sh`
+3. Build and push one service. The tag defaults to the app repo's short commit SHA:
+   ```bash
+   scripts/build-push-image.sh config-server --env dev
+   ```
+   Options: `--tag <tag>`, `--app-repo <path>`, `--no-push` (build only).
+4. If all 3 push attempts time out, push the image that is already built. Layers that already uploaded are skipped:
+   ```bash
+   docker push <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/config-server:<tag>
+   ```
+
+For `EXPOSED_PORT` the script uses the runtime ports from the CLAUDE.md service table, not the pom's `docker.image.exposed.port` (several pom values are wrong).
+
+**Verify:**
+- The image is listed and its scan finishes:
+  ```bash
+  aws ecr describe-images --region ap-southeast-2 --repository-name petclinic-dev/config-server --query 'imageDetails[].[imageTags[0],imagePushedAt,imageScanStatus.status]' --output table
+  ```
+
+**Rollback:**
+- Dev tags are mutable: push a corrected image with the same tag, or delete it:
+  ```bash
+  aws ecr batch-delete-image --region ap-southeast-2 --repository-name petclinic-dev/config-server --image-ids imageTag=<tag>
+  ```
+
+---
+
+### Procedure: Check ECR lifecycle policy and scan results
+
+**When:** After changing the lifecycle policy, or when reviewing image vulnerabilities
+**Who:** Operator with ECR read access
+**Time:** 2 minutes
+
+**Steps:**
+1. Show the policy:
+   ```bash
+   aws ecr get-lifecycle-policy --region ap-southeast-2 --repository-name petclinic-dev/config-server --query lifecyclePolicyText --output text
+   ```
+2. Preview which images the policy would expire, without deleting anything:
+   ```bash
+   aws ecr start-lifecycle-policy-preview --region ap-southeast-2 --repository-name petclinic-dev/config-server
+   aws ecr get-lifecycle-policy-preview --region ap-southeast-2 --repository-name petclinic-dev/config-server
+   ```
+3. Show scan findings for an image:
+   ```bash
+   aws ecr describe-image-scan-findings --region ap-southeast-2 --repository-name petclinic-dev/config-server --image-id imageTag=<tag> --query 'imageScanFindings.findingSeverityCounts'
+   ```
+
+**Verify:**
+- The preview status is `COMPLETE`. ECR carries out real expiries asynchronously, within about 24 hours.
+
+**Rollback:**
+- Not applicable (read-only).

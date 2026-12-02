@@ -53,40 +53,59 @@ output "alb_sg_id" {
 }
 
 # -----------------------------------------------------------------------------
-# EKS (E-3)
+# EKS (E-3) — null while eks_enabled = false
 # -----------------------------------------------------------------------------
 
 output "eks_cluster_name" {
   description = "EKS cluster name."
-  value       = module.eks.cluster_name
+  value       = try(module.eks[0].cluster_name, null)
 }
 
 output "eks_cluster_endpoint" {
   description = "EKS API server endpoint."
-  value       = module.eks.cluster_endpoint
+  value       = try(module.eks[0].cluster_endpoint, null)
 }
 
 output "eks_oidc_provider_arn" {
   description = "OIDC provider ARN for IRSA roles (E-6, E-7, E-14)."
-  value       = module.eks.oidc_provider_arn
+  value       = try(module.eks[0].oidc_provider_arn, null)
 }
 
 output "eks_oidc_provider_url" {
   description = "OIDC issuer host for IRSA trust policy conditions."
-  value       = module.eks.oidc_provider_url
+  value       = try(module.eks[0].oidc_provider_url, null)
 }
 
 output "eks_node_group_name" {
   description = "Managed node group name."
-  value       = module.eks.node_group_name
+  value       = try(module.eks[0].node_group_name, null)
 }
 
 output "eks_node_role_arn" {
   description = "Worker node IAM role ARN."
-  value       = module.eks.node_role_arn
+  value       = try(module.eks[0].node_role_arn, null)
 }
 
 output "eks_kubeconfig_command" {
   description = "Run this to configure kubectl for the cluster."
-  value       = module.eks.kubeconfig_command
+  value       = try(module.eks[0].kubeconfig_command, null)
+}
+
+# -----------------------------------------------------------------------------
+# ECR (E-4)
+# -----------------------------------------------------------------------------
+
+output "ecr_repository_urls" {
+  description = "Map of service name to ECR repository URL."
+  value       = module.ecr.repository_urls
+}
+
+output "ecr_repository_arns" {
+  description = "Map of service name to ECR repository ARN."
+  value       = module.ecr.repository_arns
+}
+
+output "ecr_registry" {
+  description = "ECR registry host for docker login."
+  value       = "${module.ecr.registry_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
 }
