@@ -312,6 +312,17 @@ docker push {account}.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-{env}/{serv
   "rules": [
     {
       "rulePriority": 1,
+      "description": "Expire untagged images after 7 days",
+      "selection": {
+        "tagStatus": "untagged",
+        "countType": "sinceImagePushed",
+        "countUnit": "days",
+        "countNumber": 7
+      },
+      "action": { "type": "expire" }
+    },
+    {
+      "rulePriority": 2,
       "description": "Keep last 10 images",
       "selection": {
         "tagStatus": "any",
@@ -323,6 +334,12 @@ docker push {account}.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-{env}/{serv
   ]
 }
 ```
+
+> ECR requires a `tagStatus: any` rule to have the highest `rulePriority` value, so the untagged rule comes first. Both thresholds are module inputs (`untagged_expiry_days`, `max_image_count`).
+
+| Parameter | Dev | Prod |
+|-----------|-----|------|
+| `force_delete` | `true` (repos can be deleted with images in them) | `false` |
 
 ### Cost
 
@@ -1194,18 +1211,19 @@ Uses `aws_ecr_repository` with lifecycle policies, scan-on-push, and configurabl
 | Input Variable | Type | Description | Default |
 |---------------|------|-------------|---------|
 | `project` | string | Project name | `"petclinic"` |
-| `service_names` | list(string) | Service names for repos | — |
+| `environment` | string | Environment name (`dev` or `prod`) | — |
+| `service_names` | list(string) | Service names for repos (unique, non-empty) | — |
+| `image_tag_mutability` | string | `MUTABLE` or `IMMUTABLE` | `"MUTABLE"` |
+| `untagged_expiry_days` | number | Days before untagged images expire | `7` |
+| `max_image_count` | number | Images kept per repository | `10` |
+| `force_delete` | bool | Allow deleting a repo that still has images | `false` |
 | `tags` | map(string) | Additional tags | `{}` |
-
-| Output | Type | Description |
-|--------|------|-------------|
-| `environment` | string | Environment name | — |
-| `image_tag_mutability` | string | Tag mutability | `"MUTABLE"` |
 
 | Output | Type | Description |
 |--------|------|-------------|
 | `repository_urls` | map(string) | Map of service_name → ECR repository URL |
 | `repository_arns` | map(string) | Map of service_name → ECR repository ARN |
+| `registry_id` | string | Registry ID (AWS account ID) |
 
 > **Note:** ECR repos are created per environment (`petclinic-dev/`, `petclinic-prod/`). Tag mutability is MUTABLE for dev, IMMUTABLE for prod.
 

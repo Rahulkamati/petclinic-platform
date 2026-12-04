@@ -25,3 +25,9 @@ variable "eks_public_access_cidrs" {
   type        = list(string)
   default     = ["0.0.0.0/0"]
 }
+
+variable "eks_enabled" {
+  description = "Create the EKS cluster (module.eks). Dev defaults to false: the cluster is created per session (set true in terraform.tfvars or -var) and turned off afterwards; see docs/runbook.md."
+  type        = bool
+  default     = true
+}

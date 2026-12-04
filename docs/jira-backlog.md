@@ -1428,7 +1428,7 @@ Add HPA resources in prod overlay for stateless services.
 **Blocked by:** PETPLAT-45, PETPLAT-16, PETPLAT-24, PETPLAT-26, PETPLAT-35, PETPLAT-36, PETPLAT-85
 
 **Description:**
-Deploy all 8 services to dev namespace and verify the full application is working. Images must already exist in ECR (PETPLAT-85). Initial deployment can use `helm install` directly or ArgoCD sync (E-17). Subsequent deployments are handled by ArgoCD.
+Deploy all 8 services to dev namespace and verify the full application is working. Images must already exist in ECR (PETPLAT-85: all 8 pushed as `1d76b00`). Initial deployment can use `helm install` directly or ArgoCD sync (E-17). Subsequent deployments are handled by ArgoCD.
 
 **Technical Spec:** [Application Services](./technical-spec.md#application-services), [Kubernetes Overlays](./technical-spec.md#kubernetes-overlays), [Helm Charts](./technical-spec.md#helm-charts)
 
@@ -2245,22 +2245,22 @@ Manage EKS managed add-ons (CoreDNS, kube-proxy, vpc-cni, **EBS CSI Driver**) vi
 **Story Points:** 3
 **Labels:** docker, ecr, deployment
 **Blocked by:** PETPLAT-20
+**Status:** ✅ Done (2026-12-04)
 
 **Description:**
 Perform the first-time manual build of all 8 Docker images from the application repo and push them to ECR. This is needed before K8s manifests can be deployed (images must exist in ECR). CI will handle subsequent builds.
 
+> **Scope history:** on 2026-12-02 the scope was briefly cut to config-server (and discovery-server), with the rest moved to a CI bootstrap run, because the first push stalled on a slow home uplink. With Docker `max-concurrent-uploads = 1` and push retries, all 8 were pushed manually on 2026-12-04, so the original scope stands and the CI bootstrap is no longer needed.
+
 **Technical Spec:** [Docker Build](./technical-spec.md#docker-build), [ECR Container Registry](./technical-spec.md#ecr-container-registry)
 
 **Acceptance Criteria:**
-- [ ] Application repo cloned locally
-- [ ] `./mvnw clean install -P buildDocker` succeeds (all 8 images built)
-- [ ] ECR login successful: `aws ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin {account}.dkr.ecr.ap-southeast-2.amazonaws.com`
-- [ ] All 8 images tagged with initial version (e.g., `v1.0.0` or commit SHA)
-- [ ] All 8 images pushed to ECR (`{account}.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/{service}:{tag}`)
-- [ ] Verified: images visible in AWS ECR Console
-- [ ] Documented: the build and push commands for reference
-
----
+- [x] Application repo cloned locally (read-only: the JAR is built in a `maven:3.9-eclipse-temurin-17` container with the repo mounted read-only, so no local JDK is needed; replaces `./mvnw clean install -P buildDocker`)
+- [x] ECR login successful via `scripts/ecr-login.sh` (wraps `aws ecr get-login-password --region ap-southeast-2 | docker login ...`)
+- [x] All 8 images built for `linux/arm64` with `scripts/build-push-image.sh`, one at a time, tagged with the app repo commit SHA `1d76b00`
+- [x] All 8 images pushed to `{account}.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/{service}:1d76b00`
+- [x] Verified: `aws ecr describe-images` lists the tag in all 8 repositories; scan-on-push `COMPLETE` for every arm64 image (0 CRITICAL; findings are OS packages in the `eclipse-temurin:17` base)
+- [x] Documented: `docs/runbook.md`, Procedures "Build and push an image manually" and "Fix a stalled ECR push"
 
 ### PETPLAT-86: Create reusable smoke test script
 
