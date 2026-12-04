@@ -1425,10 +1425,10 @@ Add HPA resources in prod overlay for stateless services.
 **Epic:** E-9 K8s Overlays
 **Story Points:** 5
 **Labels:** k8s, deployment, verification
-**Blocked by:** PETPLAT-45, PETPLAT-16, PETPLAT-24, PETPLAT-26, PETPLAT-35, PETPLAT-36, PETPLAT-85, PETPLAT-49
+**Blocked by:** PETPLAT-45, PETPLAT-16, PETPLAT-24, PETPLAT-26, PETPLAT-35, PETPLAT-36, PETPLAT-85
 
 **Description:**
-Deploy all 8 services to dev namespace and verify the full application is working. Images must already exist in ECR: config-server (and possibly discovery-server) from PETPLAT-85, the rest from the CI bootstrap run in PETPLAT-49. Initial deployment can use `helm install` directly or ArgoCD sync (E-17). Subsequent deployments are handled by ArgoCD.
+Deploy all 8 services to dev namespace and verify the full application is working. Images must already exist in ECR (PETPLAT-85: all 8 pushed as `1d76b00`). Initial deployment can use `helm install` directly or ArgoCD sync (E-17). Subsequent deployments are handled by ArgoCD.
 
 **Technical Spec:** [Application Services](./technical-spec.md#application-services), [Kubernetes Overlays](./technical-spec.md#kubernetes-overlays), [Helm Charts](./technical-spec.md#helm-charts)
 
@@ -1480,8 +1480,6 @@ Create the GitHub Actions workflow that builds Docker images for changed service
 - [ ] Tag with 7-character commit SHA — `github.sha[:7]`
 - [ ] Push to ECR: `{account}.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/{service}:{sha}`
 - [ ] After all changed services are pushed, fire `repository_dispatch` event type `app-image-built` to the platform repo using `PLATFORM_REPO_TOKEN` secret — payload includes SHA and list of changed services only
-- [ ] **Bootstrap (from PETPLAT-85 scope change):** `workflow_dispatch` trigger with a `services` input (`all` or a comma-separated list) that bypasses the paths-filter, used once to build and push the images not pushed manually (api-gateway, customers-service, visits-service, vets-service, genai-service, admin-server, and discovery-server if needed)
-- [ ] All 8 `petclinic-dev/*` repositories contain at least one SHA-tagged image before PETPLAT-48
 - [ ] Pipeline succeeds end-to-end
 
 ---
@@ -2247,24 +2245,22 @@ Manage EKS managed add-ons (CoreDNS, kube-proxy, vpc-cni, **EBS CSI Driver**) vi
 **Story Points:** 3
 **Labels:** docker, ecr, deployment
 **Blocked by:** PETPLAT-20
+**Status:** ✅ Done (2026-12-04)
 
 **Description:**
-Prove and document the manual build-and-push process by building `config-server` (and `discovery-server` if time allows) for `linux/arm64` from the application repo and pushing it to ECR. The remaining images are built and pushed by CI (E-10, PETPLAT-49) before the dev deployment (PETPLAT-48).
+Perform the first-time manual build of all 8 Docker images from the application repo and push them to ECR. This is needed before K8s manifests can be deployed (images must exist in ECR). CI will handle subsequent builds.
 
-> **Scope change (2026-12-02):** originally "build and push all 8 images manually". Reduced because the operator's home upload is too slow: every ECR repository stores its own copy of the ~200 MB `eclipse-temurin:17` base layers, and the first `config-server` push ran for about 30 minutes before a layer upload timed out. An 8 GB workstation also cannot build images in parallel. Pushing 1–2 images is enough to prove the registry, IAM, the arm64 build and the documented commands. The other 6 move to CI, where GitHub-hosted runners have fast uplinks (see the bootstrap criterion added to PETPLAT-49).
+> **Scope history:** on 2026-12-02 the scope was briefly cut to config-server (and discovery-server), with the rest moved to a CI bootstrap run, because the first push stalled on a slow home uplink. With Docker `max-concurrent-uploads = 1` and push retries, all 8 were pushed manually on 2026-12-04, so the original scope stands and the CI bootstrap is no longer needed.
 
 **Technical Spec:** [Docker Build](./technical-spec.md#docker-build), [ECR Container Registry](./technical-spec.md#ecr-container-registry)
 
 **Acceptance Criteria:**
-- [x] Application repo cloned locally (read-only; JAR built in a `maven:3.9-eclipse-temurin-17` container with the repo mounted read-only, so no local JDK is needed)
+- [x] Application repo cloned locally (read-only: the JAR is built in a `maven:3.9-eclipse-temurin-17` container with the repo mounted read-only, so no local JDK is needed; replaces `./mvnw clean install -P buildDocker`)
 - [x] ECR login successful via `scripts/ecr-login.sh` (wraps `aws ecr get-login-password --region ap-southeast-2 | docker login ...`)
-- [x] `config-server` image built for `linux/arm64` with `scripts/build-push-image.sh` (one image at a time), tagged with the app repo's 7-char commit SHA
-- [ ] `config-server` pushed to `{account}.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/config-server:{sha}` and visible in `aws ecr describe-images`, with scan-on-push `COMPLETE`
-- [ ] Optional: `discovery-server` pushed the same way
-- [x] Documented: build and push commands in `docs/runbook.md` (Procedure: Build and push an image manually)
-- Moved to PETPLAT-49: build and push of the remaining services (api-gateway, customers-service, visits-service, vets-service, genai-service, admin-server; plus discovery-server if not pushed here)
-
----
+- [x] All 8 images built for `linux/arm64` with `scripts/build-push-image.sh`, one at a time, tagged with the app repo commit SHA `1d76b00`
+- [x] All 8 images pushed to `{account}.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/{service}:1d76b00`
+- [x] Verified: `aws ecr describe-images` lists the tag in all 8 repositories; scan-on-push `COMPLETE` for every arm64 image (0 CRITICAL; findings are OS packages in the `eclipse-temurin:17` base)
+- [x] Documented: `docs/runbook.md`, Procedures "Build and push an image manually" and "Fix a stalled ECR push"
 
 ### PETPLAT-86: Create reusable smoke test script
 

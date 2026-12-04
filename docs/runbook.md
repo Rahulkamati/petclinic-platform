@@ -1,6 +1,6 @@
 # Runbook — Petclinic Platform
 
-**Last Updated:** 2026-12-02
+**Last Updated:** 2026-12-04
 
 **Purpose:** Day-to-day operating procedures for the petclinic platform: the dev EKS session lifecycle, cluster access, the EKS API allow-list, add-on and Kubernetes upgrades, and ECR image handling. The examples use `{env}` = `dev` | `prod` and region `ap-southeast-2`.
 
@@ -20,7 +20,8 @@
 12. [ECR Container Registry](#ecr-container-registry)
 13. [Procedure: Log Docker in to ECR](#procedure-log-docker-in-to-ecr)
 14. [Procedure: Build and push an image manually](#procedure-build-and-push-an-image-manually)
-15. [Procedure: Check ECR lifecycle policy and scan results](#procedure-check-ecr-lifecycle-policy-and-scan-results)
+15. [Procedure: Fix a stalled ECR push](#procedure-fix-a-stalled-ecr-push)
+16. [Procedure: Check ECR lifecycle policy and scan results](#procedure-check-ecr-lifecycle-policy-and-scan-results)
 
 ---
 
@@ -299,8 +300,19 @@ PETPLAT-18–21, PETPLAT-85 · `terraform/modules/ecr/`
 
 - Registry host: `terraform -chdir=terraform/environments/{env} output -raw ecr_registry` (`<account-id>.dkr.ecr.ap-southeast-2.amazonaws.com`).
 - Tags are the 7-character commit SHA of the app repo. Never `latest`.
-- **Who pushes what:** `config-server` (and `discovery-server`, if done) were pushed manually in PETPLAT-85 to prove the process. The other images are built and pushed by CI in E-10 (PETPLAT-49, bootstrap run).
-- Manual pushes over a slow home uplink take a long time: every repository stores its own copy of the ~200 MB `eclipse-temurin:17` base layers.
+- **Initial images:** all 8 services were built and pushed manually as `petclinic-dev/{service}:1d76b00` in PETPLAT-85 (2026-12-04). CI (E-10, PETPLAT-49) builds every later image.
+- Manual pushes over a slow home uplink take a long time: every repository stores its own copy of the ~200 MB `eclipse-temurin:17` base layers (images are 240–310 MB). See [Fix a stalled ECR push](#procedure-fix-a-stalled-ecr-push).
+- **What a push stores:** Docker Desktop (containerd image store) pushes an **OCI image index** per tag. Each repository therefore shows 3 entries per push:
+
+  | Entry | Tagged | Size | Scanned |
+  |---|---|---|---|
+  | Image index (`application/vnd.oci.image.index.v1+json`) | yes (`1d76b00`) | sum of children | no |
+  | `linux/arm64` image manifest | no | ~240–310 MB | **yes**, scan-on-push |
+  | Build provenance attestation (`vnd.docker.attestation.manifest`) | no | ~1 KB | no |
+
+  - The untagged children are **not** removed by the "untagged after 7 days" rule: ECR never expires an image that an index still references, and attestations follow their subject image.
+  - Scan results belong to the arm64 manifest, so query them by **digest**. A query by tag returns `ScanNotFoundException` (see [Check ECR lifecycle policy and scan results](#procedure-check-ecr-lifecycle-policy-and-scan-results)).
+  - "Keep last 10 images" counts all 3 entries, so it keeps roughly the last 3–4 pushed versions, not 10.
 
 ---
 
@@ -340,24 +352,58 @@ PETPLAT-18–21, PETPLAT-85 · `terraform/modules/ecr/`
    scripts/build-push-image.sh config-server --env dev
    ```
    Options: `--tag <tag>`, `--app-repo <path>`, `--no-push` (build only).
-4. If all 3 push attempts time out, push the image that is already built. Layers that already uploaded are skipped:
-   ```bash
-   docker push <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/config-server:<tag>
-   ```
+4. If the push stalls or all 3 attempts time out, follow [Fix a stalled ECR push](#procedure-fix-a-stalled-ecr-push). Do not rebuild: the image is already built locally.
+5. Repeat steps 3–4 for the next service. Build one at a time.
 
 For `EXPOSED_PORT` the script uses the runtime ports from the CLAUDE.md service table, not the pom's `docker.image.exposed.port` (several pom values are wrong).
 
 **Verify:**
-- The image is listed and its scan finishes:
+- The tag is present in every repository:
   ```bash
-  aws ecr describe-images --region ap-southeast-2 --repository-name petclinic-dev/config-server --query 'imageDetails[].[imageTags[0],imagePushedAt,imageScanStatus.status]' --output table
+  for s in config-server discovery-server api-gateway customers-service visits-service vets-service genai-service admin-server; do
+    echo -n "$s: "; aws ecr describe-images --region ap-southeast-2 --repository-name "petclinic-dev/$s" --image-ids imageTag=<tag> --query 'imageDetails[0].imagePushedAt' --output text
+  done
   ```
+- The scan finished, about 10 seconds after the push. See step 3 of [Check ECR lifecycle policy and scan results](#procedure-check-ecr-lifecycle-policy-and-scan-results).
 
 **Rollback:**
 - Dev tags are mutable: push a corrected image with the same tag, or delete it:
   ```bash
   aws ecr batch-delete-image --region ap-southeast-2 --repository-name petclinic-dev/config-server --image-ids imageTag=<tag>
   ```
+
+---
+
+### Procedure: Fix a stalled ECR push
+
+**When:** `docker push` sits on one layer for a long time, then fails with `net/http: timeout awaiting response headers` or `failed commit on ref "layer-sha256:..."`. Usually a slow or unstable uplink, with Docker uploading 5 layers in parallel so that each one is too slow to finish before its timeout.
+**Who:** The operator who is pushing
+**Time:** 5 minutes to change settings; the push itself depends on upload speed
+
+**Steps:**
+1. Upload one layer at a time. Docker Desktop → **Settings** → **Docker Engine**, add this key to the JSON, then **Apply & restart**:
+   ```json
+   "max-concurrent-uploads": 1
+   ```
+   (On Linux, put it in `/etc/docker/daemon.json` and run `sudo systemctl restart docker`.)
+2. Free memory on low-RAM machines (8 GB): close unneeded apps and stop unrelated containers, for example `docker stop <container>`. Claude Code also kills background commands when the machine is critically low on memory.
+3. Log in again; the token may have expired during a long push:
+   ```bash
+   scripts/ecr-login.sh
+   ```
+4. Retry the push of the image that is already built. Do not rebuild. ECR keeps the layers that finished, and they show `Layer already exists`:
+   ```bash
+   docker push <account-id>.dkr.ecr.ap-southeast-2.amazonaws.com/petclinic-dev/<service>:<tag>
+   ```
+   Run the push from your own terminal (Git Bash), so that a closed Claude Code session cannot kill it.
+5. Repeat step 4 until it succeeds. Each retry only uploads what is still missing.
+
+**Verify:**
+- `docker push` ends with `<tag>: digest: sha256:... size: ...`.
+- `aws ecr describe-images --region ap-southeast-2 --repository-name petclinic-dev/<service> --image-ids imageTag=<tag>` returns the image.
+
+**Rollback:**
+- Remove `"max-concurrent-uploads": 1` from the Docker Engine settings to go back to the default of 5 parallel uploads (faster on a good connection).
 
 ---
 
@@ -377,10 +423,15 @@ For `EXPOSED_PORT` the script uses the runtime ports from the CLAUDE.md service 
    aws ecr start-lifecycle-policy-preview --region ap-southeast-2 --repository-name petclinic-dev/config-server
    aws ecr get-lifecycle-policy-preview --region ap-southeast-2 --repository-name petclinic-dev/config-server
    ```
-3. Show scan findings for an image:
+3. Show scan findings. Scans belong to the untagged `linux/arm64` manifest, not to the tagged index, so look up its digest first (this takes the most recently pushed image manifest):
    ```bash
-   aws ecr describe-image-scan-findings --region ap-southeast-2 --repository-name petclinic-dev/config-server --image-id imageTag=<tag> --query 'imageScanFindings.findingSeverityCounts'
+   REPO=petclinic-dev/config-server
+   DIGEST=$(aws ecr describe-images --region ap-southeast-2 --repository-name "$REPO" \
+     --query "sort_by(imageDetails[?artifactMediaType=='application/vnd.oci.image.config.v1+json'], &imagePushedAt)[-1].imageDigest" --output text)
+   aws ecr describe-image-scan-findings --region ap-southeast-2 --repository-name "$REPO" --image-id imageDigest="$DIGEST" \
+     --query '{status: imageScanStatus.status, counts: imageScanFindings.findingSeverityCounts}'
    ```
+   `--image-id imageTag=<tag>` fails with `ScanNotFoundException`, because the tag points to the index. Basic scanning covers **OS packages only**; Java dependencies are covered by Trivy in CI (PETPLAT-105). A manual re-scan (`aws ecr start-image-scan`) is limited to once per image per 24 hours (`LimitExceededException`).
 
 **Verify:**
 - The preview status is `COMPLETE`. ECR carries out real expiries asynchronously, within about 24 hours.
